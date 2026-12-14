@@ -110,12 +110,28 @@ object ReminderNotifier {
      *
      * @param text 提醒正文（就是备注原文，不做任何改写）
      */
-    fun show(context: Context, alarmId: String, text: String) {
+    /**
+     * 返回 false 表示通知没能真正显示（通知权限被关闭 / 渠道被关闭）。
+     * 之前总是返回 true，界面「测试通知」会误报成功。
+     */
+    fun show(context: Context, alarmId: String, text: String): Boolean {
         try {
             ensureChannel(context)
 
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE)
                     as NotificationManager
+
+            // 通知总开关或本应用渠道被关闭时 notify() 不抛异常也不显示
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                !manager.areNotificationsEnabled()
+            ) {
+                Diag.log(context, "通知未显示：应用通知权限被关闭")
+                return false
+            }
+            if (channelBlocked(context)) {
+                Diag.log(context, "通知未显示：「上课提醒」渠道被关闭")
+                return false
+            }
 
             // 点通知回到应用
             val open = Intent(context, MainActivity::class.java).apply {
@@ -153,10 +169,12 @@ object ReminderNotifier {
             manager.notify(ID_BASE + (alarmId.hashCode() and 0xffff), n)
             Diag.log(context, "已弹出提醒通知：$text")
             Log.i("TimetableApp", "已弹出提醒通知: $text")
+            return true
         } catch (e: Throwable) {
             // 通知失败不能影响短信发送
             Diag.log(context, "弹通知失败：${e.javaClass.simpleName} / ${e.message}")
             Log.w("TimetableApp", "弹通知失败: ${e.message}")
+            return false
         }
     }
 }

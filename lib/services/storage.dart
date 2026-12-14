@@ -63,51 +63,54 @@ class Storage {
 
     // 恢复顺序：正式文件 → .bak → .tmp
     //
-    // 【踩过的坑】保存流程早先是「写 tmp → 删正式 → tmp 转正」，
+    // 【踩过的坑 1】保存流程早先是「写 tmp → 删正式 → tmp 转正」，
     // 删完到转正之间如果进程被杀，正式文件就没了，而启动时又只读正式文件 ——
     // 结果课表和闹钟数据全部丢失。现在保存不再先删（见 save()），
     // 读取这边也补上从 .bak / .tmp 恢复。
+    //
+    // 【踩过的坑 2】早先只要正式文件存在就只读它，解析失败直接清空全部数据，
+    // 从不尝试 .bak / .tmp —— 正式文件半截损坏时唯一可用的备份就被无视了。
+    // 现在逐个候选尝试，**只采用能解析成功的那个**。
     final File bak = File('${f.path}.bak');
     final File tmp = File('${f.path}.tmp');
+    final List<File> candidates = <File>[f, bak, tmp];
 
-    File? source;
-    if (await f.exists()) {
-      source = f;
-    } else if (await bak.exists()) {
-      source = bak;
-    } else if (await tmp.exists()) {
-      source = tmp;
-    }
-    if (source == null) return;
+    for (final File source in candidates) {
+      if (!await source.exists()) continue;
+      try {
+        final String raw = await source.readAsString();
+        if (raw.trim().isEmpty) continue;
+        final Map<String, Object?> data =
+            Map<String, Object?>.from(jsonDecode(raw) as Map);
+        // 加载时也做清洗：存档可能是旧版本写的、也可能被手工改过。
+        // 只清洗导入入口的话，老用户升级后坏数据会一直跟着。
+        courses = _parseCourses(_list(data['courses']));
+        periodTimes = _parsePeriods(_list(data['periods']));
+        alarms = _list(data['alarms']).map(Alarm.fromMap).toList();
+        logs = _list(data['logs']).map(SmsLog.fromMap).toList();
 
-    try {
-      final String raw = await source.readAsString();
-      if (raw.trim().isEmpty && source != f) return;
-      final Map<String, Object?> data =
-          Map<String, Object?>.from(jsonDecode(raw) as Map);
-      // 加载时也做清洗：存档可能是旧版本写的、也可能被手工改过。
-      // 只清洗导入入口的话，老用户升级后坏数据会一直跟着。
-      courses = _parseCourses(_list(data['courses']));
-      periodTimes = _parsePeriods(_list(data['periods']));
-      alarms = _list(data['alarms']).map(Alarm.fromMap).toList();
-      logs = _list(data['logs']).map(SmsLog.fromMap).toList();
-
-      // 从备份恢复成功后，把内容写回正式文件，并清掉临时副本，
-      // 避免下次启动又走恢复逻辑
-      if (source != f) {
-        try {
-          await f.writeAsString(raw, flush: true);
-          if (await bak.exists()) await bak.delete();
-          if (await tmp.exists()) await tmp.delete();
-        } catch (_) {}
+        // 从备份恢复成功后，写回正式文件（原子：先写 tmp2 再改名），
+        // 避免写回过程中被杀把唯一可用副本也写坏
+        if (source != f) {
+          try {
+            final File restore = File('${f.path}.restore');
+            await restore.writeAsString(raw, flush: true);
+            await restore.rename(f.path);
+            if (await bak.exists()) await bak.delete();
+            if (await tmp.exists()) await tmp.delete();
+          } catch (_) {}
+        }
+        return;
+      } catch (_) {
+        continue;
       }
-    } catch (_) {
-      // 数据损坏时不阻塞启动：保留空数据，用户可以重新导入备份
-      courses = <Course>[];
-      periodTimes = <PeriodTime>[];
-      alarms = <Alarm>[];
-      logs = <SmsLog>[];
     }
+
+    // 全部候选都不可用：数据损坏时不阻塞启动，保留空数据
+    courses = <Course>[];
+    periodTimes = <PeriodTime>[];
+    alarms = <Alarm>[];
+    logs = <SmsLog>[];
   }
 
   static List<Map<String, Object?>> _list(Object? value) {

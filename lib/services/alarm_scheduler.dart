@@ -183,12 +183,32 @@ class AlarmScheduler {
   }
 
   /// 立即弹一条测试通知（验证提醒通道，不用等闹钟到点）
-  static Future<void> testNotification(String text) async {
-    if (!isSupported) return;
+  ///
+  /// 返回 false 表示通知没有真正显示（通知权限被关闭 / 渠道被关闭）。
+  static Future<bool> testNotification(String text) async {
+    if (!isSupported) return false;
     try {
-      await _channel.invokeMethod<bool>(
-        'testNotification', <String, Object>{'text': text});
-    } catch (_) {}
+      return await _channel.invokeMethod<bool>(
+              'testNotification', <String, Object>{'text': text}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 原生侧记下的「已经触发过的仅一次闹钟」id。
+  ///
+  /// 一次性闹钟触发后原生会把它从配置里移除，但 Dart 侧的列表里还留着，
+  /// 下次 syncAlarms 会把它重新下发、再次触发。同步前先取出来删掉。
+  static Future<List<String>> firedOnceIds() async {
+    if (!isSupported) return <String>[];
+    try {
+      final List<Object?>? r =
+          await _channel.invokeListMethod<Object?>('firedOnceIds');
+      return (r ?? const <Object?>[]).map((Object? e) => '$e').toList();
+    } catch (_) {
+      return <String>[];
+    }
   }
 
   /// 注册一条 [delaySeconds] 秒后触发的测试闹钟。

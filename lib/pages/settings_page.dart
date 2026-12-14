@@ -297,12 +297,14 @@ class _SettingsPageState extends State<SettingsPage> {
                     onPressed: () async {
                       final ScaffoldMessengerState messenger =
                           ScaffoldMessenger.of(context);
-                      await AlarmScheduler.testNotification(
+                      final bool shown = await AlarmScheduler.testNotification(
                           '测试提醒：实验课 9:00 上课 · A202');
                       if (!mounted) return;
-                      messenger.showSnackBar(const SnackBar(
-                          content: Text(
-                              '通知已发出。看一下通知栏有没有出现，手表有没有同步')));
+                      messenger.showSnackBar(SnackBar(
+                          content: Text(shown
+                              ? '通知已发出。看一下通知栏有没有出现，手表有没有同步'
+                              : '通知没有显示：通知权限被关闭，或「上课提醒」渠道被关闭了。'
+                                  '请到 系统设置 → 通知 → 课表提醒 里打开')));
                     },
                     icon: const Icon(Icons.notifications_active_outlined,
                         size: 18),
@@ -445,6 +447,25 @@ class _SettingsPageState extends State<SettingsPage> {
               leading: const Icon(Icons.delete_sweep_outlined),
               title: const Text('清空全部闹钟'),
               onTap: () async {
+                // 误触就全删且无法撤销（clearAlarms 会清掉 lastDeleted），先确认
+                final bool? ok = await showDialog<bool>(
+                  context: context,
+                  builder: (BuildContext ctx) => AlertDialog(
+                    title: const Text('清空全部闹钟？'),
+                    content: const Text('会删除所有上课/下课提醒和自定义闹钟，无法撤销。'),
+                    actions: <Widget>[
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('清空'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok != true) return;
                 await state.clearAlarms();
                 if (context.mounted) _toast(context, '已清空');
               },

@@ -253,4 +253,40 @@ void main() {
       expect(math.endWeek, 16);
     });
   });
+
+  group('周次表达式解析', () {
+    List<String> spans(String expr) => parseWeekExpr(expr)
+        .map((WeekSpec w) => '${w.startWeek}-${w.endWeek}:${w.weekType}')
+        .toList();
+
+    test('全角波浪号/中文破折号/至字', () {
+      expect(spans('3～16周'), <String>['3-16:all']);
+      expect(spans('3—16周'), <String>['3-16:all']);
+      expect(spans('3至16周'), <String>['3-16:all']);
+    });
+
+    test('单双周标记保留', () {
+      expect(parseWeekExpr('1-16周(单)').first.weekType, 'odd');
+      expect(parseWeekExpr('2-16周（双）').first.weekType, 'even');
+      expect(parseWeekExpr('单周').first.weekType, 'odd');
+    });
+
+    test('整行文字里只取周次片段', () {
+      final List<WeekSpec> ws = parseWeekExpr('3-16周 1-2节');
+      expect(ws, hasLength(1));
+      expect(ws.first.startWeek, 3);
+      expect(ws.first.endWeek, 16);
+    });
+
+    test('通用格式输入补上教师和教室', () {
+      final PasteParseResult? r = parsePastedSchedule(
+          '体育 黄怡凡 周一 5-6节 3-18周 校本部体育场风雨操场1楼羽毛球馆\n'
+          '大学英语（1）_33 黄怡凡 周二 1-2节 7-8周 冷链-A202');
+      expect(r, isNotNull);
+      final Course c = r!.courses.firstWhere((Course x) => x.weekday == 1);
+      expect(c.name, '体育');
+      expect(c.teacher, contains('黄怡凡'));
+      expect(c.room, contains('羽毛球馆'));
+    });
+  });
 }

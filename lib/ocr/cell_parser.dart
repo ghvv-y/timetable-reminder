@@ -57,8 +57,12 @@ class CellParseResult {
 // 换学校时改这里即可。
 
 /// 「地点」关键词：出现这些字就认为不是课名
+///
+/// 【踩过的坑】早先没有「号」「场」之外的上下文就直接 contains：
+/// 「信号与系统」含「号」、「市场营销」含「场」，课名会被误判成地点。
+/// 现在这两个字只认带编号的形式（`\d+号` / `N号教学楼` 已由「楼」兜住）。
 const List<String> placeWords = <String>[
-  '楼', '馆', '厅', '室', '操场', '报告', '园', '号',
+  '楼', '馆', '厅', '室', '操场', '体育场', '运动场', '报告', '园',
 ];
 
 /// 地点常见前缀（校区名）
@@ -148,6 +152,8 @@ bool looksLikePlace(String t) {
     if (t.contains(k)) return true;
   }
   if (reRoom.hasMatch(t)) return true;
+  // 带编号的地点：3号教学楼、5号机房（避免「信号与系统」命中「号」）
+  if (RegExp(r'\d+\s*号').hasMatch(t)) return true;
   // 房间号：必须带字母或带横杠，否则纯数字（课程编号 29 / 01）会误判
   final String s = t.replaceAll(' ', '');
   if (_reLetterRoom.hasMatch(s)) return true;
@@ -267,8 +273,9 @@ ParsedCell? parseCell(List<String> lines, int periodHint) {
   }
 
   final String name = nameLines.join();
-  // 只有地点/教师、没有课名也算有效（用作续行补充）
-  if ((name.isEmpty || name.length < 2) && room.isEmpty && teacher.isEmpty) {
+  // 只有地点/教师/周次、没有课名也算有效（用作续行补充）
+  if ((name.isEmpty || name.length < 2) && room.isEmpty && teacher.isEmpty &&
+      out.weeks.isEmpty) {
     return null;
   }
 
@@ -279,10 +286,11 @@ ParsedCell? parseCell(List<String> lines, int periodHint) {
   out.endWeek = ew;
   out.startPeriod = sp ?? periodHint;
   out.endPeriod = ep ?? periodHint;
-  // 一个字都没提到周次时，用整学期兜底（保持和调用方一致的默认值）
-  if (out.weeks.isEmpty) {
-    out.weeks = <WeekSpec>[WeekSpec(out.startWeek, out.endWeek, 'all')];
-  }
+  // 【踩过的坑】早先在这里把「没识别到周次」也填成 1-16 周，结果
+  // `_Building.defaultWeeks()`（判断 weeks 是否为空）永远是 false，
+  // 续行格里识别到的周次再也补不进来；而且「只含周次」的续行格
+  // 会因为 name/room/teacher 都为空而在上面被 return null 丢掉。
+  // 现在这里保持空，由最终组装课程时统一兜底 1-16 周。
   return out;
 }
 

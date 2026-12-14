@@ -141,9 +141,10 @@ class MainActivity : FlutterActivity() {
                     "testNotification" -> {
                         val text = call.argument<String>("text")
                             ?: "测试提醒：课表提醒已就绪"
-                        ReminderNotifier.show(this, "test_notify", text)
-                        result.success(true)
+                        result.success(ReminderNotifier.show(this, "test_notify", text))
                     }
+                    // 已经触发过的「仅一次」闹钟 id（Dart 用来把它们从列表删掉）
+                    "firedOnceIds" -> result.success(AlarmStore.firedOnceIds(this))
                     // 闹钟健康自检：配置了几条 / 系统里还真挂着几条
                     "alarmHealth" -> result.success(AlarmScheduler.alarmHealth(this))
                     else -> result.notImplemented()
@@ -606,6 +607,22 @@ object AlarmStore {
         return list
     }
 
+    private const val KEY_FIRED_ONCE = "fired_once_ids"
+
+    /** 标记一条「仅一次」的闹钟已经触发（Dart 侧下次同步时会据此删掉它） */
+    fun markFiredOnce(context: Context, alarmId: String) {
+        val sp = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val set = (sp.getStringSet(KEY_FIRED_ONCE, emptySet()) ?: emptySet())
+            .toMutableSet()
+        set.add(alarmId)
+        sp.edit().putStringSet(KEY_FIRED_ONCE, set).apply()
+    }
+
+    /** 已经触发过的「仅一次」闹钟 id 列表 */
+    fun firedOnceIds(context: Context): List<String> =
+        context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .getStringSet(KEY_FIRED_ONCE, emptySet())?.toList() ?: emptyList()
+
     fun cancelAll(context: Context) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         for (alarm in all(context)) {
@@ -797,11 +814,15 @@ object AlarmScheduler {
         for (a in alarms) {
             arr.put(JSONObject(a))
         }
+        // 先按「旧配置」取消已注册闹钟，再写入新配置。
+        // 【踩过的坑】早先是先 save 再 cancelAll：cancelAll 读到的已经是
+        // 新列表，被删掉/禁用的闹钟 id 不在里面，它们的 PendingIntent
+        // 永远留在系统里（被删的闹钟不会再发，但状态栏闹钟图标还在）。
+        AlarmStore.cancelAll(context)
         AlarmStore.save(
             context, arr.toString(), to, subscriptionId, mode,
             termStart, weekOverride
         )
-        AlarmStore.cancelAll(context)
 
         // 【重要】这里**必须把所有闹钟都注册上**，不能因为"本周没课"就跳过。
         // 否则第 9 周才开始的课，如果用户在开学那周装好后再没打开过 App，
@@ -1015,7 +1036,12 @@ object AlarmScheduler {
             weekdays.clear()
             weekdays.addAll(1..7)
         }
-        if (repeatType == "once" && weekdays.isEmpty()) {
+        // 仅一次：不按星期过滤。
+        // 【踩过的坑】编辑闹钟时先选了星期、再切到「仅一次」，weekdays 里
+        // 还残留着旧值，nextTrigger 会把它排到「下一个那天」而不是
+        // 「今天/明天该时刻」，最长被拖一周。
+        if (repeatType == "once") {
+            weekdays.clear()
             weekdays.add(0) // 0 表示不限定星期
         }
 
@@ -1024,7 +1050,10 @@ object AlarmScheduler {
             cal.add(Calendar.DAY_OF_YEAR, offset)
             cal.set(Calendar.HOUR_OF_DAY, minute / 60)
             cal.set(Calendar.MINUTE, minute % 60)
-            cal.set(Calendar.SECOND, 5)
+            // 【踩过的坑】早先把秒固定成 5：用户设 08:00 实际 08:00:05 才响，
+            // 且有「08:00:03 同步一次 → 2 秒后又响」的可能。秒设为 0，
+            // 已过时刻由下面的 <= now 判断进度到下一个周期。
+            cal.set(Calendar.SECOND, 0)
             cal.set(Calendar.MILLISECOND, 0)
             if (cal.timeInMillis <= System.currentTimeMillis()) continue
 

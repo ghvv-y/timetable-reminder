@@ -36,10 +36,13 @@ class SlotFields {
   bool get hasName => name.trim().length >= 2;
 }
 
+// 【踩过的坑】早先这里含「号」「场」「部」「院」单个字，靠 contains 判断。
+// 课程名「信号与系统」含「号」、「市场营销」含「场」都会被判成地点，
+// 课名直接丢了。现在只保留强特征字，另用带上下文的规则补「3号」这类。
 const List<String> _placeHints = <String>[
-  '楼', '厅', '场', '馆', '号', '室', '园', '部', '院',
+  '楼', '厅', '馆', '室', '园', '操场', '体育场', '运动场',
 ];
-
+final RegExp _reNumberedPlace = RegExp(r'\d+\s*号');
 final RegExp _rePeriodRange = RegExp(r'(\d{1,2})\s*-\s*(\d{1,2})\s*节');
 final RegExp _rePeriodOne = RegExp(r'第?\s*(\d{1,2})\s*节');
 final RegExp _reTime = RegExp(
@@ -50,6 +53,7 @@ final RegExp _reHasDigit = RegExp(r'\d');
 
 bool _looksLikePlace(String t) {
   if (_placeHints.any(t.contains)) return true;
+  if (_reNumberedPlace.hasMatch(t)) return true;
   if (_reRoomLike.hasMatch(t)) return true;
   return false;
 }
@@ -64,6 +68,11 @@ SlotFields parseSlotLines(List<String> lines) {
   for (final String raw in lines) {
     final String t = raw.trim();
     if (t.isEmpty) continue;
+    // 表头/统计噪声（与 cell_parser 的 noiseWords 对齐）
+    if (t == '上午' || t == '下午' || t == '晚上' || t == '时间' ||
+        t == '节次' || t == '学分') {
+      continue;
+    }
     if (_reTime.hasMatch(t) && t.length <= 20) continue; // 时间栏残留
 
     // 节次：「3-4节」「第7节」
@@ -168,6 +177,10 @@ class _Building {
   List<WeekSpec> weeks = <WeekSpec>[];
   int startPeriod = 1;
   int endPeriod = 1;
+
+  /// 是否在文字里明确写过节次（如「1-2节」）。
+  /// 没有明确写时，跨行续行要按所在行自动延长 endPeriod。
+  bool explicitPeriod = false;
   final List<String> warnings = <String>[];
 }
 
@@ -230,7 +243,8 @@ GridParseResult parseGridJson(String json) {
             ..room = f.room
             ..weeks = List<WeekSpec>.from(f.weeks)
             ..startPeriod = f.startPeriod ?? rowPeriod
-            ..endPeriod = f.endPeriod ?? f.startPeriod ?? rowPeriod;
+            ..endPeriod = f.endPeriod ?? f.startPeriod ?? rowPeriod
+            ..explicitPeriod = f.startPeriod != null;
           b.warnings.addAll(f.warnings);
           buildings.add(b);
           curBySlot[slot] = b;
@@ -249,6 +263,13 @@ GridParseResult parseGridJson(String json) {
             final int b = f.endPeriod ?? a;
             if (a < cur.startPeriod) cur.startPeriod = a;
             if (b > cur.endPeriod) cur.endPeriod = b;
+            cur.explicitPeriod = true;
+          } else if (!cur.explicitPeriod && rowPeriod > cur.endPeriod) {
+            // 课名在第 1 行、教室在第 2 行，文字里又没写「1-2节」：
+            // 续行所在行就是这门课实际覆盖到的最后一节。
+            // 【踩过的坑】先前只在 f.startPeriod != null 时才改区间，
+            // 跨节的课会被记成只占第 1 节，下课的提醒时刻也全算错。
+            cur.endPeriod = rowPeriod;
           }
           cur.warnings.addAll(f.warnings);
         }
@@ -268,7 +289,7 @@ GridParseResult parseGridJson(String json) {
         : b.weeks;
     for (final WeekSpec w in use) {
       out.add(Course(
-        id: 'grid_${seq++}',
+        id: 'grid_${DateTime.now().microsecondsSinceEpoch}_${seq++}',
         name: b.name.trim(),
         weekday: b.weekday,
         startPeriod: b.startPeriod <= b.endPeriod

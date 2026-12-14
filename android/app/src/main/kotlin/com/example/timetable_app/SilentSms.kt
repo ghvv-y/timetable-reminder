@@ -8,11 +8,11 @@
 //
 package com.example.timetable_app
 
+import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import android.telephony.SmsManager
 import android.util.Log
-import java.lang.reflect.Method
 
 /**
  * 静默短信发送：唯一的动作就是把备注原文发给指定号码。
@@ -47,7 +47,16 @@ object SilentSms {
             manager.sendTextMessage(to, null, message, sent, delivered)
         } else {
             val parts: ArrayList<String> = manager.divideMessage(message)
-            manager.sendMultipartTextMessage(to, null, parts, null, null)
+            // 【踩过的坑】早先这里把 sent/delivered 传成 null，长短信拆成多条后
+            // 发送失败永远收不到回调 —— 界面「最近一次短信发送失败」是空的。
+            // 每个分片都要带对应的回调。
+            val sentList = ArrayList<PendingIntent>()
+            val deliveredList = ArrayList<PendingIntent>()
+            for (i in 0 until parts.size) {
+                sentList.add(sent)
+                deliveredList.add(delivered)
+            }
+            manager.sendMultipartTextMessage(to, null, parts, sentList, deliveredList)
             Diag.log(context, "正文超过 $MAX_LEN 字，已分成 ${parts.size} 条发送")
         }
         Log.i("TimetableApp", "已静默发送短信 -> $to")
@@ -114,14 +123,19 @@ object SilentSms {
             }
         }
 
-        // 旧版本反射调用隐藏方法
-        return try {
-            val m: Method = SmsManager::class.java
-                .getMethod("createForSubscriptionId", Int::class.javaPrimitiveType)
-            (m.invoke(null, subId) as? SmsManager) ?: default
-        } catch (e: Exception) {
-            Log.w("TimetableApp", "反射取双卡 SmsManager 失败，用默认卡: ${e.message}")
-            default
+        // 【踩过的坑】早先在 API<31 上反射 `createForSubscriptionId(int)`：
+        // 那个方法是 API 31 才有的，Android 7~11 上不存在，反射必然抛异常，
+        // 于是「指定卡发送」在旧系统上永远退回默认卡（双卡会发错卡）。
+        // API 22~30 的公开静态方法是 getSmsManagerForSubscriptionId(int)。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+            @Suppress("DEPRECATION")
+            return try {
+                SmsManager.getSmsManagerForSubscriptionId(subId) ?: default
+            } catch (e: Exception) {
+                Log.w("TimetableApp", "取指定卡 SmsManager 失败，用默认卡: ${e.message}")
+                default
+            }
         }
+        return default
     }
 }

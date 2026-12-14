@@ -109,4 +109,23 @@ void main() {
     expect(s.courses, hasLength(1));
     expect(s.courses.first.name, contains('高等数学'));
   });
+
+  test('正式文件损坏时回退到 .bak 而不是清空数据', () async {
+    await saveSample(path);
+    Storage.instance.debugResetForTest();
+
+    // 正式文件写成半截 JSON；备份是好的
+    final File bak = File('$path.bak');
+    await File(path).copy('$path.bak');
+    await File(path).writeAsString('{"courses": [', flush: true);
+
+    final Storage s = Storage.instance;
+    await s.init(overridePath: path);
+    expect(s.courses, hasLength(1), reason: '正式文件坏了要读 .bak，而不是清空');
+    expect(s.courses.first.name, contains('高等数学'));
+    // 恢复后正式文件应被写好
+    final String restored = await File(path).readAsString();
+    expect(restored.contains('高等数学'), isTrue);
+    expect(await bak.exists(), isFalse);
+  });
 }

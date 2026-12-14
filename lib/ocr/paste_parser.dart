@@ -62,7 +62,7 @@ final RegExp _reTimeRange = RegExp(
     r'(\d{1,2})\s*[:：]\s*(\d{2})\s*[-—–~～至到]\s*(\d{1,2})\s*[:：]\s*(\d{2})');
 
 /// 周次表达式
-final RegExp _reWeekExpr = RegExp(r'(\d{1,2}(?:\s*-\s*\d{1,2})?(?:\s*,\s*\d{1,2}(?:\s*-\s*\d{1,2})?)*)\s*周');
+final RegExp _reWeekExpr = RegExp(r'(\d{1,2}(?:\s*-\s*\d{1,2})?(?:\s*,\s*\d{1,2}(?:\s*-\s*\d{1,2})?)*)\s*周(?![一二三四五六日天])');
 
 /// 节次表达式
 final RegExp _rePeriodRange = RegExp(r'(\d{1,2})\s*-\s*(\d{1,2})\s*节');
@@ -97,9 +97,43 @@ List<WeekSpec> parseWeekExpr(
   int semesterMax = 16,
   List<String>? warnings,
 }) {
-  // 去掉「第」「周」等修饰，只留数字、逗号、连字符
-  final String s = expr.replaceAll(RegExp(r'[^\d,\-]'), '');
-  if (s.isEmpty) return const <WeekSpec>[];
+  // 【踩过的坑】不能只用 `[^\d,\-]` 一股脑删掉非数字字符：
+  //   · 全角/中文分隔符会被删成数字粘连（3～16周 → "316"）
+  //   · 「单周」「双周」标记会被删掉，单周课变每周
+  //   · 整行文字传进来时（"3-16周 1-2节"）会把节次数字拼进周次
+  // 现在先归一分隔符、再只抠「周」前面的数字段，并保留单双周标记。
+  String s = expr
+      .replaceAll('，', ',')
+      .replaceAll('、', ',')
+      .replaceAll('～', '-')
+      .replaceAll('~', '-')
+      .replaceAll('—', '-')
+      .replaceAll('–', '-')
+      .replaceAll('至', '-')
+      .replaceAll('到', '-');
+
+  // 单双周标记（「单周」「双周」「(单)」「（双）」）
+  String? forcedType;
+  if (RegExp(r'单\s*周|[（(]\s*单\s*[)）]').hasMatch(s)) {
+    forcedType = 'odd';
+  } else if (RegExp(r'双\s*周|[（(]\s*双\s*[)）]').hasMatch(s)) {
+    forcedType = 'even';
+  }
+
+  // 若文本里出现了「周」，只取「周」前面的周次数字段
+  final int weekIdx = s.lastIndexOf('周');
+  String body;
+  if (weekIdx >= 0) {
+    final Match? m = RegExp(r'([\d,\-]+)\s*$').firstMatch(s.substring(0, weekIdx));
+    body = m?.group(1) ?? '';
+  } else {
+    body = s.replaceAll(RegExp(r'[^\d,\-]'), '');
+  }
+  if (body.isEmpty) {
+    if (forcedType != null) return <WeekSpec>[WeekSpec(1, semesterMax, forcedType)];
+    return const <WeekSpec>[];
+  }
+  s = body;
 
   final List<WeekSpec> out = <WeekSpec>[];
   final List<String> parts = s.split(',');
@@ -121,6 +155,14 @@ List<WeekSpec> parseWeekExpr(
       if (n == null || n < 1 || n > 30) continue;
       out.add(WeekSpec(n, n, 'all'));
     }
+  }
+
+  if (forcedType != null && out.isNotEmpty) {
+    // 明确写了「单周/双周」时以文字为准，但保留原有的逐个区间/周次，
+    // 不要合并成「首周-末周」——「3,7周(单)」合并成 3-7 会多出第 5 周。
+    return out
+        .map((WeekSpec w) => WeekSpec(w.startWeek, w.endWeek, forcedType!))
+        .toList();
   }
 
   // 单周 / 双周列表合并：3,5,7,9,11,13,15 或 4,6,8,10,12,14,16
@@ -238,7 +280,7 @@ PasteParseResult? _parseUrp(String text) {
         : weeks;
     for (final WeekSpec w in use) {
       courses.add(Course(
-        id: 'paste_${seq++}',
+        id: 'paste_${DateTime.now().microsecondsSinceEpoch}_${seq++}',
         name: curName,
         weekday: wd,
         startPeriod: sp,
@@ -348,22 +390,52 @@ PasteParseResult? _parseGeneric(String text) {
     final List<WeekSpec> weeks =
         wm == null ? <WeekSpec>[const WeekSpec(1, 16, 'all')] : parseWeekExpr(wm.group(1)!);
 
-    // 课程名：去掉星期/节次/周次后，剩下的中文片段里取最长的一个。
+    // 课程名：去掉星期/节次/周次后，剩下的片段里挑。
     // 【坑】地点往往比课名长（「体育」vs「校本部体育场风雨操场…」），
     // 直接取最长会拿到地点。所以先把明显像地点的片段滤掉。
-    String name = line
+    final String rest = line
         .replaceAll(wdm.group(0)!, '')
         .replaceAll(pm.group(0)!, '')
         .replaceAll(wm?.group(0) ?? '~~', '');
-    final List<String> tokens = name
+    final List<String> allTokens = rest
         .split(RegExp(r'[\s\t,，|]+'))
         .where((String s) => s.trim().isNotEmpty)
+        .toList();
+    final List<String> roomTokens = allTokens
         .where((String s) =>
-            !RegExp(r'楼|馆|厅|场|号|室|园|校部').hasMatch(s))
+            RegExp(r'楼|馆|厅|室|操场|体育场|运动场|校部').hasMatch(s) ||
+            RegExp(r'\d+\s*号').hasMatch(s) ||
+            RegExp(r'[A-Za-z]\d{2,}|\d+-\d+').hasMatch(s))
+        .toList();
+    final List<String> tokens = allTokens
+        .where((String s) => !roomTokens.contains(s))
         .toList();
     if (tokens.isEmpty) continue;
-    tokens.sort((String a, String b) => b.length.compareTo(a.length));
-    name = tokens.first;
+
+    // 课名候选：带编号/下划线/括号的通常就是课名（「大学英语（1）_33」）；
+    // 没有的话取第一个（通用格式里课名一般在前），而不是最长——
+    // 早先取最长会把「体育 黄怡凡」里的教师名当成课名。
+    String name = tokens.first;
+    for (final String t in tokens) {
+      if (RegExp(r'[\d_()（）]').hasMatch(t)) {
+        name = t;
+        break;
+      }
+    }
+
+    // 教师：剩下的 2~4 个汉字（常带 *），填进 teacher，
+    // 否则导入后教师信息就丢了（早先 Course(...) 没传 teacher/room）。
+    String teacher = '';
+    for (final String t in tokens) {
+      if (t == name) continue;
+      final String core = t.replaceAll(RegExp(r'[^\u4e00-\u9fa5]'), '');
+      if ((core.length >= 2 && core.length <= 4 && !t.contains('_')) ||
+          t.contains('*')) {
+        teacher = t;
+        break;
+      }
+    }
+    final String room = roomTokens.join(' ');
 
     final int a = int.parse(pm.group(1)!);
     final int b = int.parse(pm.group(2)!);
@@ -372,11 +444,13 @@ PasteParseResult? _parseGeneric(String text) {
 
     for (final WeekSpec w in weeks) {
       courses.add(Course(
-        id: 'paste_${seq++}',
+        id: 'paste_${DateTime.now().microsecondsSinceEpoch}_${seq++}',
         name: name,
         weekday: wd,
         startPeriod: sp,
         endPeriod: ep,
+        room: room,
+        teacher: teacher,
         startWeek: w.startWeek,
         endWeek: w.endWeek,
         weekType: w.weekType,

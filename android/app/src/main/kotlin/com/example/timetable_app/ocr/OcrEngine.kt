@@ -29,10 +29,34 @@ class OcrEngine(
 ) : AutoCloseable {
 
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private val detSession: OrtSession =
-        env.createSession(detModelPath, OrtSession.SessionOptions())
-    private val recSession: OrtSession =
-        env.createSession(recModelPath, OrtSession.SessionOptions())
+
+    // 【踩过的坑】SessionOptions 是 native 资源，用完必须 close。
+    // 之前写成 env.createSession(path, OrtSession.SessionOptions())，
+    // 每次识别新建引擎时两个 options 永远泄漏；而且 rec 建失败时
+    // detSession 也不会释放。这里统一走 createSessionSafely。
+    private val detSession: OrtSession = createSessionSafely(detModelPath)
+
+    private val recSession: OrtSession = try {
+        createSessionSafely(recModelPath)
+    } catch (e: Throwable) {
+        try {
+            detSession.close()
+        } catch (_: Throwable) {
+        }
+        throw e
+    }
+
+    private fun createSessionSafely(modelPath: String): OrtSession {
+        val opts = OrtSession.SessionOptions()
+        return try {
+            env.createSession(modelPath, opts)
+        } finally {
+            try {
+                opts.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     /**
      * 字符表：[0]=blank, [1]=stray quote, [2..]=字符, [末尾]=' '（与 RapidOCR 完全一致）。
@@ -113,17 +137,30 @@ class OcrEngine(
         if (w > maxW) w = maxW
 
         val resized = image.resize(w, h)
-        val ch = w * h
-        val input = FloatArray(3 * h * maxW) // 右侧补零
+
+        // 【踩过的坑】张量形状是 [1, 3, 48, 320]，通道平面大小是 h*maxW，
+        // 每一行的行宽也是 maxW（右侧补零）。
+        // 早先把「w*h」当通道步长、并按 w 连续写行，导致 **宽度小于 320
+        // 的文字行通道错位**：R 通道占了 0..w*48、G 通道被挤进 R 的尾部，
+        // 模型收到的是错位拼接的数据 —— 实测宽度 < 320 的行要么输出空串、
+        // 要么认错字。只有 w == 320（超宽行）时才碰巧正确。
+        // 现在按 (y, x) 定位到 maxW 行宽的张量里，右侧留零。
+        val plane = h * maxW
+        val input = FloatArray(3 * plane)
         val pixels = resized.pixels
-        for (i in pixels.indices) {
-            val v = pixels[i]
-            val r = (v shr 16 and 0xFF) / 255f
-            val g = (v shr 8 and 0xFF) / 255f
-            val b = (v and 0xFF) / 255f
-            input[i] = (r - 0.5f) / 0.5f
-            input[ch + i] = (g - 0.5f) / 0.5f
-            input[2 * ch + i] = (b - 0.5f) / 0.5f
+        for (y in 0 until h) {
+            val rowBase = y * w
+            val dstBase = y * maxW
+            for (x in 0 until w) {
+                val v = pixels[rowBase + x]
+                val r = (v shr 16 and 0xFF) / 255f
+                val g = (v shr 8 and 0xFF) / 255f
+                val b = (v and 0xFF) / 255f
+                val i = dstBase + x
+                input[i] = (r - 0.5f) / 0.5f
+                input[plane + i] = (g - 0.5f) / 0.5f
+                input[2 * plane + i] = (b - 0.5f) / 0.5f
+            }
         }
 
         val tensor = OnnxTensor.createTensor(

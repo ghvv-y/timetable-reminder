@@ -216,6 +216,8 @@ class _OcrPageState extends State<OcrPage> {
         if (mounted) setState(() => _busy = false);
         return;
       }
+      // 选图期间页面可能已被销毁，_recognizePath 里会再用 context
+      if (!mounted) return;
       await _recognizePath(file.path);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -298,7 +300,9 @@ class _OcrPageState extends State<OcrPage> {
           _lastElapsedMs = sw.elapsedMilliseconds;
         });
 
-        if (parsed.cells.isEmpty) {
+        if (parsed.cells.isEmpty &&
+            parsed.courses.isEmpty &&
+            parsed.periods.isEmpty) {
           _toast('这张图没有认出任何文字，换清晰一些、正对屏幕的截图再试');
         } else if (parsed.courses.isEmpty && parsed.periods.isEmpty) {
           _toast(parsed.warnings.isEmpty
@@ -943,7 +947,7 @@ class _OcrPageState extends State<OcrPage> {
                           child: DropdownButtonFormField<int>(
                             initialValue: start,
                             items: List<DropdownMenuItem<int>>.generate(
-                              14,
+                              20,
                               (int i) => DropdownMenuItem<int>(
                                 value: i + 1,
                                 child: Text('第${i + 1}节'),
@@ -960,7 +964,7 @@ class _OcrPageState extends State<OcrPage> {
                           child: DropdownButtonFormField<int>(
                             initialValue: end,
                             items: List<DropdownMenuItem<int>>.generate(
-                              14,
+                              20,
                               (int i) => DropdownMenuItem<int>(
                                 value: i + 1,
                                 child: Text('到第${i + 1}节'),
@@ -1089,8 +1093,9 @@ class _OcrPageState extends State<OcrPage> {
                   children: <Widget>[
                     Expanded(
                       child: FilledButton(
-                        onPressed: r.courses.isEmpty &&
-                                r.periodTimes.isEmpty
+                        // 没认到任何课程时禁止「覆盖导入」：
+                        // 覆盖会把现有课表替换成空列表，等于一键清空。
+                        onPressed: r.courses.isEmpty
                             ? null
                             : () async {
                                 await state.importParsed(r);

@@ -292,30 +292,49 @@ class _AlarmPageState extends State<AlarmPage> {
                 style: const TextStyle(
                     fontSize: 18, fontWeight: FontWeight.w600)),
             const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF1F4FA),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                _repeatText(a),
-                style:
-                    const TextStyle(fontSize: 11, color: Color(0xFF44506B)),
-              ),
-            ),
-            const SizedBox(width: 6),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-              decoration: BoxDecoration(
-                color: a.courseId == null
-                    ? const Color(0xFFF3F0FF)
-                    : const Color(0xFFEAF4FF),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                a.label,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF5A5A8B)),
+            // 【踩过的坑】按星期闹钟选了多天时「周一 周二 周三…」文本很长，
+            // 这行没有可收缩的子项，在窄屏 / 大字号下会横向溢出。用 Flexible。
+            Expanded(
+              child: Row(
+                children: <Widget>[
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F4FA),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        _repeatText(a),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 11, color: Color(0xFF44506B)),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: a.courseId == null
+                            ? const Color(0xFFF3F0FF)
+                            : const Color(0xFFEAF4FF),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        a.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 11, color: Color(0xFF5A5A8B)),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -410,6 +429,7 @@ class _AlarmPageState extends State<AlarmPage> {
                               context: ctx,
                               initialTime: time,
                             );
+                            if (!ctx.mounted) return;
                             if (picked != null) setLocal(() => time = picked);
                           },
                           child: Text(
@@ -438,20 +458,23 @@ class _AlarmPageState extends State<AlarmPage> {
                         ChoiceChip(
                           label: const Text('仅一次'),
                           selected: repeatType == 'once',
-                          onSelected: (_) =>
-                              setLocal(() => repeatType = 'once'),
+                          onSelected: readOnlyCourse
+                              ? null
+                              : (_) => setLocal(() => repeatType = 'once'),
                         ),
                         ChoiceChip(
                           label: const Text('每天'),
                           selected: repeatType == 'daily',
-                          onSelected: (_) =>
-                              setLocal(() => repeatType = 'daily'),
+                          onSelected: readOnlyCourse
+                              ? null
+                              : (_) => setLocal(() => repeatType = 'daily'),
                         ),
                         ChoiceChip(
                           label: const Text('按星期'),
                           selected: repeatType == 'weekly',
-                          onSelected: (_) =>
-                              setLocal(() => repeatType = 'weekly'),
+                          onSelected: readOnlyCourse
+                              ? null
+                              : (_) => setLocal(() => repeatType = 'weekly'),
                         ),
                       ],
                     ),
@@ -510,6 +533,12 @@ class _AlarmPageState extends State<AlarmPage> {
                         Expanded(
                           child: FilledButton(
                             onPressed: () async {
+                              // 空备注的闹钟会被 syncAlarms 过滤掉（不发也不响），
+                              // 但列表里仍显示「已启用」，属于静默失效。
+                              if (msgCtl.text.trim().isEmpty) {
+                                _toast(context, '请填写备注内容，空备注的闹钟不会触发');
+                                return;
+                              }
                               // 按星期的闹钟必须至少选一天，否则永远算不出
                               // 触发时刻 —— 界面看着是启用的，到点却一声不响。
                               if (!isValidAlarmWeekdays(

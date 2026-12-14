@@ -210,8 +210,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               onPressed: () async {
                 Navigator.pop(ctx);
                 final String summary = await state.requestAllPermissions();
-                if (!ctx.mounted) return;
-                ScaffoldMessenger.of(ctx).showSnackBar(
+                // 注意：ctx 是对话框的 context，pop 之后已经 unmount，
+                // 这里必须用页面自己的 context，否则摘要永远显示不出来。
+                if (!mounted) return;
+                ScaffoldMessenger.maybeOf(context)?.showSnackBar(
                   SnackBar(
                     content: Text(summary),
                     duration: const Duration(seconds: 5),

@@ -273,4 +273,40 @@ void main() {
       expect(c.weekType, 'all');
     });
   });
+
+  group('周次与续行回归', () {
+    test('续行格里识别到的周次能补进来', () {
+      // 回归点：parseCell 早先把「没识别到周次」直接填成 1-16，
+      // 导致 defaultWeeks() 永远是 false，续行格里的周次被丢掉。
+      final List<OcrCell> cells = <OcrCell>[
+        const OcrCell(row: 0, col: 0, lines: <String>['第(08:00-08:45)']),
+        const OcrCell(row: 1, col: 0, lines: <String>['第(08:50-09:35)']),
+        const OcrCell(
+            row: 0, col: 1, lines: <String>['高等数学A(1)_04', '张怡通*']),
+        const OcrCell(row: 1, col: 1, lines: <String>['3-10周']),
+      ];
+      final CellParseResult r = parseSchedule(cells);
+      final Course c =
+          r.courses.firstWhere((Course x) => x.name.contains('高等数学'));
+      expect(c.startWeek, 3);
+      expect(c.endWeek, 10);
+      // 跨两个格子行、文中没写「1-2节」时，应按续行所在行延长
+      expect(c.startPeriod, 1);
+      expect(c.endPeriod, 2);
+    });
+
+    test('全角分隔符的周次也能认', () {
+      final ParsedCell? p2 = parseCell(<String>['大学英语', '3～16周'], 1);
+      expect(p2, isNotNull);
+      expect(p2!.weeks, isNotEmpty);
+      expect(p2.weeks.first.startWeek, 3);
+      expect(p2.weeks.first.endWeek, 16);
+    });
+
+    test('「单周」标记不会变成每周', () {
+      final ParsedCell? p2 = parseCell(<String>['大学英语', '1-16周(单)'], 1);
+      expect(p2, isNotNull);
+      expect(p2!.weeks.first.weekType, 'odd');
+    });
+  });
 }

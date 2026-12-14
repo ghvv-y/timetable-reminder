@@ -213,4 +213,31 @@ void main() {
       expect(c.room, contains('A202'));
     });
   });
+
+    test('跨行续行且没写节次时，endPeriod 会延长', () {
+      final List<List<List<List<String>>>> grid =
+          <List<List<List<String>>>>[
+        <List<List<String>>>[
+          <List<String>>[
+            <String>['大学英语（1）_33', '7-8周'],
+            <String>[],
+          ],
+        ],
+        <List<List<String>>>[
+          <List<String>>[
+            <String>['校本部冷链大楼冷链-A202'],
+            <String>[],
+          ],
+        ],
+      ];
+      final GridParseResult parsed = parseGridJson(jsonEncode(<String, Object?>{
+        'rows': <String>['08:00-08:45', '08:50-09:35'],
+        'days': <int>[1],
+        'grid': grid,
+      }));
+      expect(parsed.courses, isNotEmpty);
+      final Course c = parsed.courses.first;
+      expect(c.startPeriod, 1);
+      expect(c.endPeriod, 2, reason: '教室写在第 2 行，说明这门课跨到了第 2 节');
+    });
 }

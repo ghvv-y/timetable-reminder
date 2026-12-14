@@ -811,7 +811,7 @@ class _SchedulePageState extends State<SchedulePage> {
                           child: DropdownButtonFormField<int>(
                             initialValue: startPeriod,
                             items: List<DropdownMenuItem<int>>.generate(
-                              14,
+                              20,
                               (int i) => DropdownMenuItem<int>(
                                 value: i + 1,
                                 child: Text('第${i + 1}节'),
@@ -830,7 +830,7 @@ class _SchedulePageState extends State<SchedulePage> {
                           child: DropdownButtonFormField<int>(
                             initialValue: endPeriod,
                             items: List<DropdownMenuItem<int>>.generate(
-                              14,
+                              20,
                               (int i) => DropdownMenuItem<int>(
                                 value: i + 1,
                                 child: Text('到第${i + 1}节'),

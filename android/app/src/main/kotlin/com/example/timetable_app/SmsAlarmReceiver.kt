@@ -8,10 +8,13 @@
 //
 package com.example.timetable_app
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
 /**
@@ -89,6 +92,13 @@ class SmsAlarmReceiver : BroadcastReceiver() {
                         )
                     } else if (message.isEmpty()) {
                         Diag.log(appContext, "短信被跳过：闹钟正文是空的")
+                    } else if (ContextCompat.checkSelfPermission(
+                            appContext, Manifest.permission.SEND_SMS
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        // 短信权限被撤销后到点不会发，以前界面看不到任何失败提示
+                        Diag.log(appContext, "短信被跳过：没有 SEND_SMS 权限")
+                        SmsFailure.record(appContext, -1, "没有发送短信权限")
                     } else {
                         try {
                             // 带上指定的卡号：双卡手机不加这个会弹「选择 SIM 卡」
@@ -97,6 +107,10 @@ class SmsAlarmReceiver : BroadcastReceiver() {
                         } catch (e: Exception) {
                             Diag.log(
                                 appContext,
+                                "发送失败：${e.javaClass.simpleName} / ${e.message}"
+                            )
+                            SmsFailure.record(
+                                appContext, -1,
                                 "发送失败：${e.javaClass.simpleName} / ${e.message}"
                             )
                             Log.w("TimetableApp", "静默发送失败: ${e.message}")
@@ -122,8 +136,12 @@ class SmsAlarmReceiver : BroadcastReceiver() {
     ) {
         val repeatType = alarm.optString("repeatType", "once")
         if (repeatType == "once") {
-            // 仅一次：触发后移除该条，避免重复触发
+            // 仅一次：触发后移除该条，避免重复触发。
+            // 同时记下 id —— Dart 侧还存着它，下次 syncAlarms 会把
+            // 已触发的「仅一次」闹钟从自己的列表里删掉，否则它会被
+            // 重新下发并再次触发。
             Diag.log(appContext, "仅一次的闹钟，已从配置移除")
+            AlarmStore.markFiredOnce(appContext, alarmId)
             removeAlarm(appContext, alarmId)
             return
         }

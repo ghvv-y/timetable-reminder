@@ -11,6 +11,7 @@
 // 统一在这里维护，界面只读状态、只调方法，保证手机与电脑两端行为一致。
 // 数据持久化交给 Storage（JSON 文档存储），这里只负责业务规则。
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -62,17 +63,34 @@ class AppState extends ChangeNotifier {
     // 原因：系统闹钟在「强行停止」、重启、更新 App 后会被清空，
     // 这里重注册能自动恢复，用户不需要手动做任何事。
     //
-    // 【注意】有课表时必须走 regenerateCourseAlarms 而不是 syncAlarms。
-    // syncAlarms 只是把「已经存下来的」闹钟推给系统；如果旧版本存过
-    // 错误的配置（例如曾经把 weekdays 写成一周七天，导致周一 08:00 的课
-    // 每天 08:00 都响），只 sync 会把错误原样保留下来，
-    // 用户必须手动点一次「重新生成提醒」才能修好。
-    // 这里直接按当前课表重建，装上新版本就自动生效。
-    if (courses.isNotEmpty && periodTimes.isNotEmpty) {
+    // 【注意】有课表时必须走 regenerateCourseAlarms 还是 syncAlarms？
+    //   · syncAlarms 只是把「已经存下来的」闹钟推给系统；
+    //   · 旧版本曾经把 weekdays 写成一整周（导致周一 08:00 的课每天 08:00 都响），
+    //     那种坏配置只 sync 是修不掉的，得重建一次。
+    // 【踩过的坑】先前无条件 regenerate 的最新后果是：用户在闹钟页
+    // 关掉的课表提醒、改过的发送时间/备注，每次重开 App 都会被覆盖回默认。
+    // 现在只在检测到「旧版坏配置」时才重建；正常的直接 sync，尊重用户状态。
+    if (courses.isNotEmpty && periodTimes.isNotEmpty && _hasLegacyBadAlarms()) {
       await regenerateCourseAlarms();
     } else {
       await syncAlarms();
     }
+  }
+
+  /// 是否存在旧版本留下的坏闹钟配置：课表闹钟的 weekdays 没有写成
+  /// 「只含这门课自己的星期」，或重复方式不是 weekly。
+  bool _hasLegacyBadAlarms() {
+    final Map<String, Course> byId = <String, Course>{
+      for (final Course c in courses) c.id: c,
+    };
+    for (final Alarm a in alarms) {
+      if (a.courseId == null) continue;
+      final Course? c = byId[a.courseId!];
+      if (c == null) continue;
+      if (a.repeatType != 'weekly') return true;
+      if (a.weekdays.length != 1 || a.weekdays.first != c.weekday) return true;
+    }
+    return false;
   }
 
   /// 自动周次：手动指定优先，否则按学期开始日推算
@@ -232,8 +250,17 @@ class AppState extends ChangeNotifier {
   /// 单双周和起止周不是"星期几"的概念，不能用 weekdays 表达，
   /// 必须交给原生侧按"当前是第几周"过滤（见 syncAlarms 里传的周次字段）。
   Future<void> regenerateCourseAlarms() async {
+    // 记下旧的课表闹钟，重建时保留用户的「启用/关闭」开关状态。
+    // 【踩过的坑】先前无条件新建 enabled=true 的闹钟，用户关掉后一重启
+    // 又被重建出来，等于开关白按了。
+    final Map<String, Alarm> oldById = <String, Alarm>{
+      for (final Alarm a in alarms)
+        if (a.courseId != null) a.id: a,
+    };
     final List<Alarm> keep =
         alarms.where((Alarm a) => a.courseId == null).toList();
+
+    bool keepEnabled(String id) => oldById[id]?.enabled ?? true;
 
     for (final Course c in courses) {
       final PeriodTime? startPt = periodTime(c.startPeriod);
@@ -252,6 +279,7 @@ class AppState extends ChangeNotifier {
         message: '${c.name}$place$noteSuffix',
         repeatType: 'weekly',
         weekdays: weekdays,
+        enabled: keepEnabled('pre_${c.id}'),
         label: AlarmLabel.preClass,
         courseId: c.id,
         weekday: c.weekday,
@@ -264,6 +292,7 @@ class AppState extends ChangeNotifier {
             '${c.note.isEmpty ? '' : ' ${c.note}'}',
         repeatType: 'weekly',
         weekdays: weekdays,
+        enabled: keepEnabled('post_${c.id}'),
         label: AlarmLabel.postClass,
         courseId: c.id,
         weekday: c.weekday,
@@ -416,6 +445,22 @@ class AppState extends ChangeNotifier {
 
   Future<void> syncAlarms() async {
     if (Platform.isWindows) return;
+
+    // 一次性闹钟触发后原生会删掉它；Dart 侧还留着，如果不动它，
+    // 下次同步又会把它重新下发并再次触发。先取原生记下的已触发 id。
+    try {
+      final List<String> fired = await AlarmScheduler.firedOnceIds();
+      if (fired.isNotEmpty) {
+        final int before = alarms.length;
+        alarms.removeWhere(
+            (Alarm a) => a.repeatType == 'once' && fired.contains(a.id));
+        if (alarms.length != before) {
+          _pushToStore();
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+
     final List<Alarm> active = alarms
         .where((Alarm a) => a.enabled && a.message.trim().isNotEmpty)
         .toList();
@@ -538,17 +583,42 @@ class AppState extends ChangeNotifier {
   /// 用户自己建的闹钟会全部消失。所以这里先留住自定义闹钟
   /// （courseId 为空的就是自定义的），导入后再放回去。
   Future<int> importFromContent(String content) async {
+    // 先预检文件：没有课程的文件不能走「覆盖导入」。
+    // 【踩过的坑】先前直接 _store.importJson(content)，会把现有课表和
+    // 课表闹钟全部清空，界面却只说「文件里没有课程」—— 用户以为没导进来，
+    // 实际上旧课表已经没了。现在空课程直接拒绝，不动现有数据。
+    Map<String, Object?> preview;
+    try {
+      preview = Map<String, Object?>.from(jsonDecode(content) as Map);
+    } catch (_) {
+      rethrow;
+    }
+    final List<Object?> incomingCourses =
+        (preview['courses'] as List<Object?>?) ?? const <Object?>[];
+    if (incomingCourses.isEmpty) return 0;
+
+    // 文件里没有作息时间时，保留本地已有的作息，避免连课表闹钟一起失效。
+    final List<PeriodTime> oldPeriods = periodTimes;
+
     final List<Alarm> customAlarms =
         alarms.where((Alarm a) => a.courseId == null).toList();
 
     _store.importJson(content);
     _pullFromStore();
 
+    final List<Object?> incomingPeriods =
+        (preview['periods'] as List<Object?>?) ?? const <Object?>[];
+    if (incomingPeriods.isEmpty && oldPeriods.isNotEmpty) {
+      periodTimes = oldPeriods;
+    }
+
     // 把自定义闹钟找回来（按 id 去重，避免备份里本来就带的话重复）
     final Set<String> ids = alarms.map((Alarm a) => a.id).toSet();
     for (final Alarm a in customAlarms) {
       if (!ids.contains(a.id)) alarms.add(a);
     }
+    // 自定义闹钟恢复后必须落盘，否则下次启动就丢了
+    _pushToStore();
 
     // 导入课表后，作息时间若齐全就顺手重建上课/下课提醒，
     // 用户不用再手动点一次「重新生成提醒」。
